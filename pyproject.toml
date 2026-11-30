@@ -70,6 +70,11 @@ nano = [
     "h5py>=3,<4",  # paper-style pre-generated prior dumps
     "schedulefree>=1.4,<2",  # paper's AdamW schedule-free optimizer
 ]
+baselines = [
+    "catboost>=1.2.8,<2",
+    "xgboost>=2.1,<4",
+    "h5py>=3,<4",
+]
 finetune = [
     "transformers",  # get_scheduler reuses the pretraining cosine-warmup schedules
     "wandb",  # optional, only engaged when wandb_kwargs is passed
@@ -79,7 +84,7 @@ test = [
     "pytest",
 ]
 all = [
-    "tabicl[doc,forecast,shap,pretrain,finetune,nano,test]",
+    "tabicl[doc,forecast,shap,pretrain,finetune,nano,baselines,test]",
 ]
 
 [build-system]
