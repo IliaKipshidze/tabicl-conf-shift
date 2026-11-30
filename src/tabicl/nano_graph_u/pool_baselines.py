@@ -22,6 +22,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from . import _boosting
+from ._baseline_compat import pin_manifest
 from ._boosting import (
     ALGORITHMS,
     METRIC_NAMES,
@@ -44,6 +45,7 @@ from .pool_experiment import (
 from .sampled import _lock
 
 CHUNK_TASKS = 128
+AUROC_TOLERANCE = 1e-12
 SEARCH_SEED, FIT_SEED = 0, 42
 SCORE_KEYS = tuple(
     f"{split}_{metric}" for split in ("support", "query") for metric in METRIC_NAMES
@@ -257,14 +259,23 @@ def _validate_chunk(unit, result):
             raise ValueError(f"Invalid cached task boundary/seed: {unit['path']}")
         for key in SCORE_KEYS:
             value = row.get(key)
-            if (
+            invalid_number = (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
                 or not math.isfinite(value)
-                or value < 0
-                or (not key.endswith("_nll") and value > 1)
+            )
+            if (
+                not invalid_number
+                and key.endswith("_roc_auc")
+                and -AUROC_TOLERANCE <= value <= 1 + AUROC_TOLERANCE
             ):
-                raise ValueError(f"Invalid cached {key}: {unit['path']}")
+                # Trapezoidal integration can overshoot an endpoint by an ULP.
+                row[key] = min(1.0, max(0.0, value))
+                continue
+            if invalid_number or value < 0 or (not key.endswith("_nll") and value > 1):
+                raise ValueError(
+                    f"Invalid {key}={value!r} for task={row['task_index']}: {unit['path']}"
+                )
     return tasks
 
 
@@ -594,7 +605,7 @@ def run_experiment(data_root, output_root, *, workers=8, run_mode="full"):
             raise ValueError(
                 "Baseline output directory already belongs to another experiment"
             )
-        _json(root / "experiment.json", manifest)
+        pin_manifest(root, manifest)
         print(
             f"BASELINES_START mode={run_mode} workers={workers} output={root}",
             flush=True,

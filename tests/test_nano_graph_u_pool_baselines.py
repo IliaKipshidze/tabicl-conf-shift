@@ -355,3 +355,151 @@ def test_completed_exports_are_checked_before_cached_success(
     with pytest.raises(ValueError, match="outputs changed"):
         baseline.run_experiment(sources, output, workers=1, run_mode="smoke")
     assert len(compute) == count
+
+
+def _one_score_chunk(tmp_path, metric, value):
+    bank = {
+        **pool._bank(tmp_path / "banks", "confounding", "uniform", "validation", None),
+        "sha256": "0" * 64,
+        "stat": [1, 2],
+    }
+    unit = baseline._unit(tmp_path, "catboost", 2, {"depth": 4}, bank, 2560, 2561)
+    row = {
+        "task_index": 2560,
+        "fit_seed": baseline._task_seed(unit["binding"], 2560),
+        "support_rows": 100,
+        "query_rows": 50,
+        **{key: 0.5 for key in baseline.SCORE_KEYS},
+        metric: value,
+    }
+    return unit, {
+        "format": "nano_graph_u_boosting_chunk_v1",
+        "binding": copy.deepcopy(unit["binding"]),
+        "tasks": [row],
+    }
+
+
+@pytest.mark.parametrize("metric", ["support_roc_auc", "query_roc_auc"])
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (float(np.nextafter(1.0, 2.0)), 1.0),
+        (float(np.nextafter(0.0, -1.0)), 0.0),
+        (1.0, 1.0),
+        (0.0, 0.0),
+    ],
+)
+def test_auc_boundary_roundoff_is_normalized_without_changing_other_scores(
+    tmp_path, metric, value, expected
+):
+    unit, payload = _one_score_chunk(tmp_path, metric, value)
+    actual = baseline._validate_chunk(unit, payload)
+    assert actual[0][metric] == expected
+    assert all(actual[0][key] == 0.5 for key in baseline.SCORE_KEYS if key != metric)
+    assert actual[0]["task_index"] == 2560
+    assert actual[0]["support_rows"] == 100 and actual[0]["query_rows"] == 50
+
+
+@pytest.mark.parametrize("metric", ["support_roc_auc", "query_roc_auc"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        1.5,
+        -1e-10,
+        1 + 1e-10,
+        float("nan"),
+        float("inf"),
+        -float("inf"),
+        "1.0",
+        True,
+        None,
+    ],
+)
+def test_invalid_auc_values_still_fail_with_the_actual_value_and_task(
+    tmp_path, metric, value
+):
+    unit, payload = _one_score_chunk(tmp_path, metric, value)
+    with pytest.raises(ValueError) as error:
+        baseline._validate_chunk(unit, payload)
+    message = str(error.value)
+    assert metric in message and repr(value) in message and "2560" in message
+
+
+@pytest.mark.parametrize(
+    "metric,value",
+    [
+        ("support_accuracy", float(np.nextafter(1.0, 2.0))),
+        ("query_macro_f1", float(np.nextafter(1.0, 2.0))),
+        ("query_nll", float(np.nextafter(0.0, -1.0))),
+    ],
+)
+def test_auc_tolerance_does_not_relax_other_metric_checks(tmp_path, metric, value):
+    unit, payload = _one_score_chunk(tmp_path, metric, value)
+    with pytest.raises(ValueError):
+        baseline._validate_chunk(unit, payload)
+
+
+def test_real_workflow_accepts_one_ulp_auc_and_exports_exact_boundaries(
+    sources, compute, tmp_path, monkeypatch
+):
+    actual = baseline.fit_task
+
+    def rounded_perfect_auc(*args, **kwargs):
+        result = actual(*args, **kwargs)
+        call = compute[-1]
+        parameters = call["parameters"]
+        choice = (parameters.get("depth", parameters.get("max_depth")) - 2) // 2
+        if choice == call["condition_index"] % 2:
+            result["query_roc_auc"] = float(np.nextafter(1.0, 2.0))
+        return result
+
+    monkeypatch.setattr(baseline, "fit_task", rounded_perfect_auc)
+    output = tmp_path / "one ulp query auc"
+    baseline.run_experiment(sources, output, workers=1, run_mode="smoke")
+    frames = _tables(output)
+    assert len(compute) == 144
+    assert frames["selected"]["validation_roc_auc"].eq(1.0).all()
+    assert frames["tasks"]["query_roc_auc"].eq(1.0).all()
+    assert frames["per_repetition"]["roc_auc"].eq(1.0).all()
+    assert frames["summary"]["roc_auc_mean"].eq(1.0).all()
+    for _, row in frames["selected"].iterrows():
+        assert row["config_id"] == 1 + pool.CONDITIONS.index(row["test_condition"]) % 2
+    selected_keys = [*baseline.CASE_KEYS, "config_id"]
+    selected_validation = frames["validation_tasks"].merge(
+        frames["selected"][selected_keys], on=selected_keys, validate="many_to_one"
+    )
+    assert len(selected_validation) == 48
+    assert selected_validation["query_roc_auc"].eq(1.0).all()
+
+
+def test_roundoff_fix_automatically_resumes_approved_legacy_chunks(
+    sources, compute, tmp_path, monkeypatch
+):
+    from tabicl.nano_graph_u import _baseline_compat as compatibility
+
+    actual = baseline.fit_task
+
+    def interrupted(*args, **kwargs):
+        if len(compute) == 4:
+            raise RuntimeError("interrupted after the first committed chunk")
+        return actual(*args, **kwargs)
+
+    output = tmp_path / "legacy partial run"
+    monkeypatch.setattr(baseline, "fit_task", interrupted)
+    with pytest.raises(RuntimeError, match="Baseline fit failed"):
+        baseline.run_experiment(sources, output, workers=1, run_mode="smoke")
+    saved = {
+        path: path.read_bytes() for path in (output / "smoke/chunks").rglob("*.json")
+    }
+    assert len(saved) == 1 and len(compute) == 4
+    manifest_path = output / "smoke/experiment.json"
+    previous = json.loads(manifest_path.read_text())
+    previous["source_sha256"]["workflow"] = min(compatibility._LEGACY_WORKFLOW_HASHES)
+    manifest_path.write_text(json.dumps(previous))
+    monkeypatch.setattr(baseline, "fit_task", actual)
+    baseline.run_experiment(sources, output, workers=1, run_mode="smoke")
+    assert len(compute) == 144  # Previously committed fits were reused.
+    assert all(path.read_bytes() == contents for path, contents in saved.items())
+    audit = json.loads((output / "smoke" / compatibility._AUDIT_NAME).read_text())
+    assert audit["original_manifest"] == previous
+    assert len(_tables(output)["tasks"]) == 48
