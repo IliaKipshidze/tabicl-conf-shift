@@ -5,9 +5,9 @@
 #SBATCH --time=48:00:00
 #SBATCH --partition=wdr
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=16G
 
 # One CPU job performs validation tuning, test evaluation and CSV collection.
+# Memory follows the partition default.
 # Preview without activating an environment: bash "$0" --dry-run
 set -euo pipefail
 

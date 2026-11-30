@@ -232,11 +232,13 @@ def test_syntax_and_resources_are_one_cpu_job(bash):
         "--job-name=nano-gu-pool-baselines",
         "--partition=wdr",
         "--cpus-per-task=8",
-        "--mem=16G",
         "--time=48:00:00",
     ):
         assert f"#SBATCH {setting}" in source
     assert "#SBATCH --array=" not in source and "#SBATCH --gres=" not in source
+    assert not any(
+        line.strip().startswith("#SBATCH --mem") for line in source.splitlines()
+    )
     assert "%j.out" in source and "%j.err" in source
     for setting in (
         "OMP_NUM_THREADS=1",
