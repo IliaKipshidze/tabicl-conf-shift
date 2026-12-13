@@ -11,7 +11,12 @@ import torch
 import torch.nn.functional as F
 
 from ._settings import experiment_prior_config
-from .data import NanoPriorDumpLoader, _metadata, generate_dump
+from .data import (
+    NanoPriorDumpLoader,
+    _matches_frozen_metadata,
+    _metadata,
+    generate_dump,
+)
 from .epoch_experiments import _json
 from .evaluate import evaluate_checkpoint
 from .sampled import MODES, _lock
@@ -77,12 +82,14 @@ def _bank(root, mode, condition, split):
     return bank_spec(root, kind * 3 + SPLITS.index(split) + 1)
 
 
-def _validate_bank(spec, *, complete=True):
+def _validate_bank(spec, *, complete=True, for_generation=False):
     loader = NanoPriorDumpLoader(spec["dump"], batch_size=BATCH_SIZE)
     expected = _metadata(experiment_prior_config(spec["condition"], spec["mode"]),
         steps=spec["steps"], batch_size=BATCH_SIZE, seed=spec["seed"], rows=ROWS, features=FEATURES,
         min_train_size=0.3, max_train_size=0.9, n_jobs=1)
-    if loader.metadata != expected:
+    matches = (loader.metadata == expected if for_generation
+               else _matches_frozen_metadata(loader.metadata, expected))
+    if not matches:
         raise ValueError(f"Bank does not match the large experiment's shape/prior/seed: {spec['dump']}")
     if not 0 <= loader.committed_steps <= spec["steps"] or (complete and loader.committed_steps != spec["steps"]):
         raise ValueError(f"Incomplete {spec['split']} bank: {loader.committed_steps}/{spec['steps']}")
@@ -97,14 +104,14 @@ def generate_bank(root, task_id, *, workers=8):
     with _lock(spec["root"] / "locks" / f"bank_{task_id}.lock"):
         exists = spec["dump"].exists()
         if exists:
-            _validate_bank(spec, complete=False)
+            _validate_bank(spec, complete=False, for_generation=True)
         print(f"GENERATION_START task={task_id} split={spec['split']} tasks={spec['steps'] * BATCH_SIZE} "
               f"mode={spec['mode']} condition={spec['condition']} dump={spec['dump']}", flush=True)
         if not exists or NanoPriorDumpLoader(spec["dump"], batch_size=BATCH_SIZE).committed_steps < spec["steps"]:
             generate_dump(spec["dump"], steps=spec["steps"], batch_size=BATCH_SIZE, seed=spec["seed"],
                 prior_config=experiment_prior_config(spec["condition"], spec["mode"]), rows=ROWS, features=FEATURES,
                 min_train_size=0.3, max_train_size=0.9, n_jobs=1, workers=workers, resume=exists)
-        _validate_bank(spec)
+        _validate_bank(spec, for_generation=True)
     print(f"LARGE_BANK_COMPLETE task={task_id} tasks={spec['steps'] * BATCH_SIZE}", flush=True)
     return spec
 

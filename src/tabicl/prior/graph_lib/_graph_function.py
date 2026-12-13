@@ -6,6 +6,10 @@ import torch
 from tabicl.prior.graph_lib._base import Context, FeatureSpec, RandomTransformer
 from tabicl.prior.graph_lib._node_function import RandomNodeFunction
 from tabicl.prior.graph_lib._pool import resample_graph_u_pool
+from tabicl.prior.graph_lib._x_noise import (
+    GraphUXNoiseNodeFunction,
+    graph_u_x_noise_seed,
+)
 
 
 class RandomGraphFunction(RandomTransformer):
@@ -100,6 +104,17 @@ class RandomGraphFunction(RandomTransformer):
                     root_context,
                     feature_specs=feature_specs,
                     graph_u_n_train=self.n_train,
+                )
+            elif (
+                self.config.graph_u_enabled
+                and getattr(self.config, "graph_u_x_noise_std_fraction", 0.0) > 0
+                and self.graph_u_node_idx in self.dag[node_idx]
+                and any(spec.group == "x" for spec in feature_specs.values())
+            ):
+                node = GraphUXNoiseNodeFunction(
+                    node_context,
+                    feature_specs=feature_specs,
+                    noise_seed=graph_u_x_noise_seed(node_context, node_idx),
                 )
             else:
                 node = RandomNodeFunction(node_context, feature_specs=feature_specs)

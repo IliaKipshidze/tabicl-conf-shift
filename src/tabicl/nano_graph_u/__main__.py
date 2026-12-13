@@ -33,6 +33,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     generate.add_argument("--rows", type=int, default=150)
     generate.add_argument("--features", type=int, default=5)
+    generate.add_argument(
+        "--x-noise-std-fraction", type=float, default=0.0,
+        help=(
+            "Gaussian noise SD relative to each clean support coordinate's SD in "
+            "U's observed X children, before feature conversion; 0 disables it."
+        ),
+    )
     generate.add_argument("--min-train-size", type=float, default=0.3)
     generate.add_argument("--max-train-size", type=float, default=0.9)
     generate.add_argument(
@@ -111,6 +118,7 @@ def main(argv: list[str] | None = None) -> None:
             graph_u_enabled=True,
             graph_u_structure_mode=args.structure_mode,
             graph_u_mode=args.graph_u_mode,
+            graph_u_x_noise_std_fraction=args.x_noise_std_fraction,
             graph_u_intervention_mode=args.intervention_mode,
             graph_u_pool_sampling=args.pool_sampling,
             graph_u_pool_peak_percentile=args.pool_peak_percentile,

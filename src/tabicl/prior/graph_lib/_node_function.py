@@ -46,6 +46,9 @@ class RandomNodeFunction(RandomTransformer):
         self.l2_norm_ = L2Normalize(self.context)
         self.random_weights_ = RandomWeights(self.context)
 
+    def _before_feature_conversion(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+
     def _transform(self, x: List[torch.Tensor], n_samples: int) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
         if len(x) == 0:
             if self.graph_u_n_train is None:
@@ -68,6 +71,8 @@ class RandomNodeFunction(RandomTransformer):
             x = x * weights[None, :]
         if self.config.use_node_l2_norm:
             x = self.l2_norm_(x)
+
+        x = self._before_feature_conversion(x)
 
         out_features = dict()
         start_idx = 0

@@ -159,6 +159,8 @@ def _validate_metadata(
             actual = dict(
                 actual, graph_u_mode=actual.get("graph_u_mode", "confounding")
             )
+            # Historical banks predate optional X noise and unambiguously used zero.
+            actual.setdefault("graph_u_x_noise_std_fraction", 0.0)
             if actual.get("graph_u_intervention_mode") == "affine" or not any(
                 field in actual for field in GRAPH_U_POOL_DEFAULTS
             ):

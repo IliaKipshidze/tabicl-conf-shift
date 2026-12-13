@@ -20,7 +20,6 @@ import os
 import random
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +27,7 @@ import numpy as np
 import torch
 
 from tabicl.prior import PriorDataset
-from tabicl.prior.graph_lib._config import PriorConfig
+from tabicl.prior.graph_lib._config import PriorConfig, serialize_prior_config
 
 _FORMAT_VERSION = 1
 _MAX_STEP_RETRIES = 8
@@ -244,12 +243,28 @@ def _metadata(
         "batch_size_per_subgp": 4,
         "seq_len_per_gp": False,
         "prior_type": "graph_scm",
-        "prior_config": asdict(prior_config),
+        "prior_config": serialize_prior_config(prior_config),
         "generator_source_sha256": _generator_source_sha256(),
         "max_step_retries": _MAX_STEP_RETRIES,
         "n_jobs": n_jobs,
         "split_policy": "one split per generated batch, stored for every table",
     }
+
+
+def _matches_frozen_metadata(recorded: dict, expected: dict) -> bool:
+    """Check a frozen bank's settings without replacing its recorded code version.
+
+    Reading saved rows does not run the generator. Generation and resumption
+    still compare the complete metadata, including the current source digest.
+    """
+    fingerprint = recorded.get("generator_source_sha256")
+    return (
+        isinstance(fingerprint, str)
+        and len(fingerprint) == 64
+        and all(character in "0123456789abcdef" for character in fingerprint)
+        and dict(recorded, generator_source_sha256=expected["generator_source_sha256"])
+        == expected
+    )
 
 
 def _generate_step(

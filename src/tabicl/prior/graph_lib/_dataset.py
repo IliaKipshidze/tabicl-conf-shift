@@ -312,7 +312,9 @@ class RandomDataset(PriorComponent):
             graph_func(n_samples)  # fit the graph function on separate data
         tensors = graph_func(n_samples)
         graph_u_config = {
-            name: value for name, value in vars(self.config).items() if name.startswith("graph_u_")
+            name: value for name, value in vars(self.config).items()
+            if name.startswith("graph_u_")
+            and (name != "graph_u_x_noise_std_fraction" or value != 0)
         }
         graph_u_shift = {}
         if graph_u_enabled and self.config.graph_u_intervention_mode == "support_pool":

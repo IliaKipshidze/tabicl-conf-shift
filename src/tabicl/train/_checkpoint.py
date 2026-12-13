@@ -218,6 +218,7 @@ def get_matched_graph_u_config(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
         graph_u_query_scale=prior_config.get("graph_u_query_scale", 1.0),
         graph_u_force_gaussian=prior_config["graph_u_force_gaussian"],
         graph_u_max_attempts=prior_config["graph_u_max_attempts"],
+        graph_u_x_noise_std_fraction=prior_config.get("graph_u_x_noise_std_fraction", 0.0),
         **sampling_config,
         **pool_config,
     )
@@ -236,6 +237,8 @@ def get_matched_graph_u_config(checkpoint: Mapping[str, Any]) -> dict[str, Any]:
         matched.update({key: getattr(validated, key) for key in GRAPH_U_SAMPLING_DEFAULTS})
     if uses_pool:
         matched.update({key: getattr(validated, key) for key in GRAPH_U_POOL_DEFAULTS})
+    if validated.graph_u_x_noise_std_fraction > 0:
+        matched["graph_u_x_noise_std_fraction"] = validated.graph_u_x_noise_std_fraction
     return matched
 
 

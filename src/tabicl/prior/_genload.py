@@ -554,6 +554,8 @@ class SavePriorDataset:
                 for key, default in GRAPH_U_SAMPLING_DEFAULTS.items()
             },
         }
+        if getattr(self.args, "graph_u_x_noise_std_fraction", 0.0) > 0:
+            metadata["graph_u_x_noise_std_fraction"] = self.args.graph_u_x_noise_std_fraction
         if getattr(self.args, "graph_u_intervention_mode", "affine") == "support_pool":
             metadata.update({
                 key: getattr(self.args, key, default)

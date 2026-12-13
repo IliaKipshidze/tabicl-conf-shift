@@ -1,7 +1,7 @@
 """Sampled source-shift configuration through Nano generation and dump resumption."""
 
-from dataclasses import asdict, replace
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -78,7 +78,7 @@ def test_sampled_dump_replays_and_resumes_with_distribution_metadata(
     nano_data.generate_dump(resumed, resume=True, **kwargs)
     with h5py.File(complete, "r") as first, h5py.File(resumed, "r") as second:
         assert first.attrs["metadata_json"] == second.attrs["metadata_json"]
-        assert json.loads(first.attrs["metadata_json"])["prior_config"] == asdict(config)
+        assert PriorConfig(**json.loads(first.attrs["metadata_json"])["prior_config"]) == config
         for name in ("x", "y", "train_sizes"):
             np.testing.assert_array_equal(first[name][:], second[name][:])
 
@@ -120,11 +120,11 @@ def test_sampled_bank_trains_and_evaluates_with_complete_metadata(tmp_path, monk
     )
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     assert payload["step"] == 1
-    assert payload["prior_config"] == asdict(config)
-    assert payload["dump_metadata"]["prior_config"] == asdict(config)
+    assert PriorConfig(**payload["prior_config"]) == config
+    assert PriorConfig(**payload["dump_metadata"]["prior_config"]) == config
 
     report = evaluate_checkpoint(checkpoint, evaluation_dump, batch_size=2, device="cpu")
     assert report["task_count"] == 2
-    assert report["dump_metadata"]["prior_config"] == asdict(config)
+    assert PriorConfig(**report["dump_metadata"]["prior_config"]) == config
     assert report["dump_metadata"]["seed"] == 84
     assert np.isfinite(report["metrics"]["nll"])

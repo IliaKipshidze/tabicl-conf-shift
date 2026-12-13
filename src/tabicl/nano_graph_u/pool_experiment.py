@@ -5,16 +5,22 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from statistics import mean, stdev
 
 import torch
 
+from tabicl.prior.graph_lib._config import serialize_prior_config
 from tabicl.prior.graph_lib._pool import GRAPH_U_POOL_MIXED_STD_FRACTIONS
 
 from ._settings import experiment_prior_config
-from .data import NanoPriorDumpLoader, _metadata, generate_dump
+from .data import (
+    NanoPriorDumpLoader,
+    _matches_frozen_metadata,
+    _metadata,
+    generate_dump,
+)
 from .epoch_experiments import _json
 from .evaluate import evaluate_checkpoint
 from .sampled import _lock
@@ -72,7 +78,7 @@ def _recipe():
         "mixed_gaussian_std_fractions": list(GRAPH_U_POOL_MIXED_STD_FRACTIONS),
         "priors": {
             mode: {
-                condition: asdict(prior_config(condition, mode))
+                condition: serialize_prior_config(prior_config(condition, mode))
                 for condition in CONDITIONS
             }
             for mode in MODES
@@ -219,7 +225,7 @@ def winner_spec(root, task_id):
     }
 
 
-def _validate_bank(spec, *, complete=True):
+def _validate_bank(spec, *, complete=True, for_generation=False):
     loader = NanoPriorDumpLoader(spec["dump"], batch_size=BATCH_SIZE)
     expected = _metadata(
         prior_config(spec["condition"], spec["mode"]),
@@ -232,7 +238,11 @@ def _validate_bank(spec, *, complete=True):
         max_train_size=0.9,
         n_jobs=1,
     )
-    if loader.metadata != expected:
+    matches = (
+        loader.metadata == expected
+        if for_generation else _matches_frozen_metadata(loader.metadata, expected)
+    )
+    if not matches:
         raise ValueError(
             f"Bank does not match the common-support experiment: {spec['dump']}"
         )
@@ -253,7 +263,7 @@ def generate_bank(root, task_id, *, workers=8):
     with _lock(Path(spec["root"]) / "locks" / f"bank_{task_id}.lock"):
         exists = Path(spec["dump"]).exists()
         if exists:
-            _validate_bank(spec, complete=False)
+            _validate_bank(spec, complete=False, for_generation=True)
         print(
             f"GENERATION_START task={task_id} mode={spec['mode']} condition={spec['condition']} "
             f"split={spec['split']} tasks={spec['steps'] * BATCH_SIZE} dump={spec['dump']}",
@@ -278,7 +288,7 @@ def generate_bank(root, task_id, *, workers=8):
                 workers=workers,
                 resume=exists,
             )
-        _validate_bank(spec)
+        _validate_bank(spec, for_generation=True)
     print(f"POOL_BANK_COMPLETE task={task_id} dump={spec['dump']}", flush=True)
     return spec
 

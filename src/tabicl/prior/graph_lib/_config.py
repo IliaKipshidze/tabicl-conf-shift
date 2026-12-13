@@ -1,6 +1,6 @@
 import argparse
 import math
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from numbers import Integral, Real
 from typing import Literal
 
@@ -28,6 +28,14 @@ GRAPH_U_POOL_DEFAULTS = {
     "graph_u_pool_peak_percentile": 75.0,
     "graph_u_pool_std_fraction": 0.1,
 }
+
+
+def serialize_prior_config(config: "PriorConfig") -> dict:
+    """Keep historical no-noise metadata stable; record enabled X noise explicitly."""
+    values = asdict(config)
+    if values["graph_u_x_noise_std_fraction"] == 0:
+        del values["graph_u_x_noise_std_fraction"]
+    return values
 
 
 @dataclass
@@ -69,6 +77,7 @@ class PriorConfig:
     graph_u_pool_sampling: Literal["uniform", "gaussian", "mixed"] = "gaussian"
     graph_u_pool_peak_percentile: float = 75.0
     graph_u_pool_std_fraction: float = 0.1
+    graph_u_x_noise_std_fraction: float = 0.0
     graph_u_query_location: float = 0.0
     graph_u_query_scale: float = 1.0
     # In sampled mode these independent truncated normals replace fixed values.
@@ -85,6 +94,18 @@ class PriorConfig:
     graph_u_max_attempts: int = 1000
 
     def __post_init__(self) -> None:
+        value = self.graph_u_x_noise_std_fraction
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError("graph_u_x_noise_std_fraction must be a finite nonnegative real number")  # noqa: TRY004
+        try:
+            value = float(value)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("graph_u_x_noise_std_fraction must be a finite nonnegative real number") from exc
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("graph_u_x_noise_std_fraction must be a finite nonnegative real number")
+        if value > 0 and not self.graph_u_enabled:
+            raise ValueError("graph_u_x_noise_std_fraction > 0 requires graph_u_enabled=True")
+        self.graph_u_x_noise_std_fraction = value
         if not isinstance(self.graph_u_intervention_mode, str) or self.graph_u_intervention_mode not in {
             "affine", "support_pool"
         }:
@@ -197,6 +218,7 @@ class PriorConfig:
                            graph_u_query_scale=getattr(args, "graph_u_query_scale", 1.0),
                            graph_u_force_gaussian=getattr(args, "graph_u_force_gaussian", False),
                            graph_u_max_attempts=getattr(args, "graph_u_max_attempts", 1000),
+                           graph_u_x_noise_std_fraction=getattr(args, "graph_u_x_noise_std_fraction", 0.0),
                            **{
                                name: getattr(args, name, default)
                                for name, default in {
@@ -394,6 +416,15 @@ class PriorConfig:
             default=0.0,
             type=float,
             help="Affine-only location added to the selected hidden root's query source samples.",
+        )
+        parser.add_argument(
+            "--graph_u_x_noise_std_fraction",
+            default=0.0,
+            type=float,
+            help=(
+                "Gaussian noise SD relative to each X-producing latent coordinate's clean support SD "
+                "in direct children of hidden U; zero disables noise. Requires Graph-U."
+            ),
         )
         parser.add_argument(
             "--graph_u_intervention_mode",

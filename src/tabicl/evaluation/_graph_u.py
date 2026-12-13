@@ -66,6 +66,7 @@ class EvaluationCondition:
     mode: Literal["confounding", "covariate"] = "confounding"
     sampling_config: dict[str, Any] | None = None
     pool_config: dict[str, Any] | None = None
+    x_noise_std_fraction: float = 0.0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -79,6 +80,8 @@ class EvaluationCondition:
             "source": self.source,
             **(self.sampling_config or {}),
             **(self.pool_config or {}),
+            **({"graph_u_x_noise_std_fraction": self.x_noise_std_fraction}
+               if self.x_noise_std_fraction else {}),
         }
 
 
@@ -331,6 +334,10 @@ def resolve_conditions(
     if not isinstance(base_force_gaussian, bool):
         raise TypeError("Reference graph_u_force_gaussian must be a boolean")
     base_pool = prior_config.get("graph_u_intervention_mode", "affine") == "support_pool"
+    base_x_noise = PriorConfig(
+        graph_u_enabled=True,
+        graph_u_x_noise_std_fraction=prior_config.get("graph_u_x_noise_std_fraction", 0.0),
+    ).graph_u_x_noise_std_fraction
 
     resolved: list[EvaluationCondition] = []
     names: set[str] = set()
@@ -365,6 +372,7 @@ def resolve_conditions(
                 force_gaussian=base_force_gaussian,
                 source=policy_source,
                 mode=base_mode,
+                x_noise_std_fraction=base_x_noise,
                 pool_config=(
                     {
                         **{key: prior_config.get(key, default)
@@ -390,6 +398,7 @@ def resolve_conditions(
                 force_gaussian=bool(matched_config["graph_u_force_gaussian"]),
                 source=f"matched to {reference.path}",
                 mode=matched_config["graph_u_mode"],
+                x_noise_std_fraction=matched_config.get("graph_u_x_noise_std_fraction", 0.0),
                 sampling_config=(
                     {key: matched_config[key] for key in GRAPH_U_SAMPLING_DEFAULTS}
                     if matched_config.get("graph_u_shift_mode") == "sampled"
@@ -416,6 +425,7 @@ def resolve_conditions(
                 ),
                 source="explicit CLI condition",
                 mode=base_mode,
+                x_noise_std_fraction=base_x_noise,
             )
         resolved.append(condition)
     return resolved
@@ -432,6 +442,7 @@ def prior_reconstruction_details(
     # Absence denotes the sole historical implementation, rejection sampling.
     stored.setdefault("graph_u_structure_mode", "reject")
     stored.setdefault("graph_u_mode", "confounding")
+    stored.setdefault("graph_u_x_noise_std_fraction", 0.0)
     if stored.get("graph_u_intervention_mode") == "affine" or not any(
         key in stored for key in GRAPH_U_POOL_DEFAULTS
     ):
@@ -516,6 +527,7 @@ def build_prior_config(
         graph_u_force_gaussian=condition.force_gaussian,
         graph_u_shift_mode="fixed",
         graph_u_intervention_mode="affine",
+        graph_u_x_noise_std_fraction=condition.x_noise_std_fraction,
     )
     if condition.sampling_config is not None:
         kwargs.update(condition.sampling_config)
