@@ -12,7 +12,6 @@ from . import pool_experiment as pool
 from .data import (
     NanoPriorDumpLoader,
     _generator_source_sha256,
-    _matches_frozen_metadata,
     _metadata,
     generate_dump,
 )
@@ -28,18 +27,20 @@ EXTRA_WIDTHS = {"shift_std_0p2": 0.2, "shift_std_0p1": 0.1, "shift_std_0p05": 0.
 STRONGER_MIXED_WIDTHS = (0.2, 0.1, 0.05)
 ROWS, FEATURES, BATCH_SIZE = pool.ROWS, pool.FEATURES, pool.BATCH_SIZE
 TRAIN_STEPS, EVAL_STEPS = pool.TRAIN_STEPS, pool.EVAL_STEPS
-BANK_COUNT, REUSED_BANK_COUNT, GENERATION_TASK_COUNT = 318, 66, 252
-_FORMAT = "nano_graph_u_x_noise_banks_v1"
+BANK_COUNT = GENERATION_TASK_COUNT = 318
+_FORMAT = "nano_graph_u_x_noise_banks_v2"
 
 
-def _paths(root, source_root):
-    root, source = (Path(value).expanduser().resolve() for value in (root, source_root))
+def _paths(root):
+    root = Path(root).expanduser().resolve()
     repository = Path(__file__).resolve().parents[3]
-    for protected in (source, repository):
-        if (root == Path(root.anchor) or protected == Path(protected.anchor)
+    protected_roots = (repository, repository.parent / "tabicl-conf-shift-common-support-experiment",
+                       repository.parent / "tabicl-conf-shift-common-support-baselines")
+    for protected in protected_roots:
+        if (root == Path(root.anchor)
                 or root == protected or root in protected.parents or protected in root.parents):
-            raise ValueError("New experiment root must be separate from the source banks and repository")
-    return root, source
+            raise ValueError("New experiment root must be separate from existing experiments and the repository")
+    return root
 
 
 def prior_config(profile, mode, noise):
@@ -56,10 +57,10 @@ def prior_config(profile, mode, noise):
     return replace(pool.prior_config(base, mode), **changes)
 
 
-def bank_specs(root, source_root):
-    """Describe 318 banks; only the 252 new banks receive Slurm task IDs."""
-    root, source = _paths(root, source_root)
-    banks, task_id = [], 0
+def bank_specs(root):
+    """Describe all 318 freshly generated banks, one per Slurm array task."""
+    root = _paths(root)
+    banks = []
     for noise in NOISE_LEVELS:
         for mode in MODES:
             cases = [(split, profile, repetition)
@@ -70,21 +71,14 @@ def bank_specs(root, source_root):
             for split, profile, repetition in cases:
                 steps = TRAIN_STEPS if split == "train" else EVAL_STEPS
                 seed = 3001 if split == "validation" else (1000 if split == "train" else 2000) + repetition
-                reused = noise == 0 and profile in TRAIN_PROFILES
-                if reused:
-                    dump = pool._bank(source, mode, profile, split, repetition)["dump"]
-                    bank_task_id = None
-                else:
-                    task_id += 1
-                    bank_task_id = task_id
-                    directory = root / "data" / f"noise_{noise:g}".replace(".", "p") / mode
-                    directory /= "validation" if repetition is None else f"rep_{repetition}"
-                    dump = str(directory / f"{profile}_{split}_seed{seed}_{steps}steps_b32_r150_f5.h5")
-                banks.append({"bank_id": len(banks) + 1, "task_id": bank_task_id,
+                directory = root / "data" / f"noise_{noise:g}".replace(".", "p") / mode
+                directory /= "validation" if repetition is None else f"rep_{repetition}"
+                dump = str(directory / f"{profile}_{split}_seed{seed}_{steps}steps_b32_r150_f5.h5")
+                banks.append({"bank_id": len(banks) + 1, "task_id": len(banks) + 1,
                               "noise": noise, "mode": mode, "profile": profile, "split": split,
                               "repetition": repetition, "seed": seed, "steps": steps,
-                              "dump": str(dump), "reused": reused})
-    assert len(banks) == BANK_COUNT and task_id == GENERATION_TASK_COUNT
+                              "dump": dump})
+    assert len(banks) == BANK_COUNT
     return banks
 
 
@@ -101,37 +95,20 @@ def _expected_metadata(spec):
                      max_train_size=0.9, n_jobs=1)
 
 
-def _validate_bank(spec, *, for_generation=False, fingerprint=None):
+def _validate_bank(spec, *, fingerprint=None):
     loader = NanoPriorDumpLoader(spec["dump"], batch_size=BATCH_SIZE)
     expected = _expected_metadata(spec)
     if fingerprint is not None:
         expected["generator_source_sha256"] = fingerprint
-    matches = (loader.metadata == expected if for_generation or fingerprint is not None
-               else _matches_frozen_metadata(loader.metadata, expected))
-    if not matches:
+    if loader.metadata != expected:
         raise ValueError(f"Bank has different generation settings: {spec['dump']}")
     if not 0 <= loader.committed_steps <= spec["steps"]:
         raise ValueError(f"Invalid committed batch count: {spec['dump']}")
     return loader
 
 
-def _source_records(banks):
-    records = []
-    for spec in banks:
-        if not spec["reused"]:
-            continue
-        loader = _validate_bank(spec)
-        if loader.committed_steps != spec["steps"]:
-            raise ValueError(f"Existing zero-noise bank is incomplete: {spec['dump']}")
-        stat = Path(spec["dump"]).stat()
-        records.append({"bank_id": spec["bank_id"], "dump": spec["dump"],
-                        "metadata": loader.metadata, "size_bytes": stat.st_size,
-                        "mtime_ns": stat.st_mtime_ns})
-    return records
-
-
-def _recipe(root, source, banks, sources, fingerprint):
-    return {"format": _FORMAT, "root": str(root), "source_root": str(source),
+def _recipe(root, banks, fingerprint):
+    return {"format": _FORMAT, "root": str(root), "generation_policy": "all_banks_fresh",
             "noise_levels": list(NOISE_LEVELS), "modes": list(MODES),
             "repetitions": list(REPETITIONS), "rows": ROWS, "features": FEATURES,
             "batch_size": BATCH_SIZE, "train_tasks": TRAIN_STEPS * BATCH_SIZE,
@@ -142,33 +119,32 @@ def _recipe(root, source, banks, sources, fingerprint):
             "additional_mixed_widths": list(STRONGER_MIXED_WIDTHS),
             "mixed_component_probabilities": [0.25] * 4,
             "generator_source_sha256": fingerprint,
-            "banks": banks, "reused_sources": sources}
+            "banks": banks}
 
 
-def _initialize(root, source_root):
-    root, source = _paths(root, source_root)
-    banks = bank_specs(root, source)
-    sources = _source_records(banks)
-    recipe = _recipe(root, source, banks, sources, _generator_source_sha256())
+def _initialize(root):
+    root = _paths(root)
+    banks = bank_specs(root)
+    recipe = _recipe(root, banks, _generator_source_sha256())
     with _lock(root / ".experiment.lock", blocking=True):
         if not (root / "experiment.json").exists() and any(
             path.name != ".experiment.lock" for path in root.iterdir()
         ):
             raise ValueError("New experiment directory already contains unrelated files")
         _json(root / "experiment.json", recipe)
-    return root, source, banks
+    return root, banks
 
 
-def generate_bank(root, source_root, task_id, *, workers=8):
+def generate_bank(root, task_id, *, workers=8):
     if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
         raise ValueError("workers must be a positive integer")
-    banks = bank_specs(root, source_root)
+    banks = bank_specs(root)
     spec = _task(banks, task_id)
-    root, _, _ = _initialize(root, source_root)
+    root, _ = _initialize(root)
     path = Path(spec["dump"])
     with _lock(root / "locks" / f"bank_{task_id}.lock"):
         exists = path.exists()
-        loader = _validate_bank(spec, for_generation=True) if exists else None
+        loader = _validate_bank(spec) if exists else None
         if loader is None or loader.committed_steps < spec["steps"]:
             print(f"X_NOISE_BANK_START task={task_id} noise={spec['noise']:g} "
                   f"mode={spec['mode']} profile={spec['profile']} split={spec['split']} "
@@ -177,27 +153,25 @@ def generate_bank(root, source_root, task_id, *, workers=8):
                           prior_config=prior_config(spec["profile"], spec["mode"], spec["noise"]),
                           rows=ROWS, features=FEATURES, min_train_size=0.3,
                           max_train_size=0.9, n_jobs=1, workers=workers, resume=exists)
-        if _validate_bank(spec, for_generation=True).committed_steps != spec["steps"]:
+        if _validate_bank(spec).committed_steps != spec["steps"]:
             raise ValueError(f"Generation did not complete: {path}")
     print(f"X_NOISE_BANK_COMPLETE task={task_id} tables={spec['steps'] * BATCH_SIZE} dump={path}", flush=True)
     return spec
 
 
-def check_banks(root, source_root):
-    root, source = _paths(root, source_root)
+def check_banks(root):
+    root = _paths(root)
     manifest = json.loads((root / "experiment.json").read_text(encoding="utf-8"))
     fingerprint = manifest.get("generator_source_sha256", "")
     if (not isinstance(fingerprint, str) or len(fingerprint) != 64
             or any(character not in "0123456789abcdef" for character in fingerprint)):
         raise ValueError("Experiment has no valid recorded generator version")
-    banks = bank_specs(root, source)
-    expected = _recipe(root, source, banks, _source_records(banks), fingerprint)
+    banks = bank_specs(root)
+    expected = _recipe(root, banks, fingerprint)
     if manifest != expected:
-        raise ValueError("Experiment manifest or reused source banks have changed")
+        raise ValueError("Experiment manifest does not match the fresh-bank plan")
     failures = []
     for spec in banks:
-        if spec["reused"]:
-            continue
         try:
             loader = _validate_bank(spec, fingerprint=fingerprint)
             if loader.committed_steps != spec["steps"]:
@@ -207,17 +181,15 @@ def check_banks(root, source_root):
     if failures:
         raise ValueError(f"{len(failures)} generation tasks are missing, incomplete or incompatible:\n"
                          + "\n".join(failures[:10]))
-    print(f"X_NOISE_BANKS_READY total={BANK_COUNT} reused={REUSED_BANK_COUNT} "
-          f"generated={GENERATION_TASK_COUNT}", flush=True)
+    print(f"X_NOISE_BANKS_READY total={BANK_COUNT} generated={GENERATION_TASK_COUNT}", flush=True)
     return manifest
 
 
-def print_plan(root, source_root, task_id=None, *, workers=8):
-    root, source = _paths(root, source_root)
-    banks = bank_specs(root, source)
-    print(f"Experiment={root}\nExisting zero-noise banks={source}\n"
-          f"Banks: total={BANK_COUNT} reused={REUSED_BANK_COUNT} new={GENERATION_TASK_COUNT}")
-    selected = [_task(banks, task_id)] if task_id is not None else [bank for bank in banks if not bank["reused"]]
+def print_plan(root, task_id=None, *, workers=8):
+    root = _paths(root)
+    banks = bank_specs(root)
+    print(f"Experiment={root}\nBanks: total={BANK_COUNT} freshly_generated={GENERATION_TASK_COUNT}")
+    selected = [_task(banks, task_id)] if task_id is not None else banks
     for spec in selected:
         print(f"bank={spec['task_id']} noise={spec['noise']:g} graph_u_mode={spec['mode']} "
               f"repetition={spec['repetition'] or 'shared'} split={spec['split']} "
@@ -225,7 +197,7 @@ def print_plan(root, source_root, task_id=None, *, workers=8):
               f"tables={spec['steps'] * BATCH_SIZE} workers={workers}")
         print(f"Dump={spec['dump']}")
         args = ["python", "-u", "-m", "tabicl.nano_graph_u.x_noise_banks", "generate",
-                "--root", str(root), "--source-root", str(source),
+                "--root", str(root),
                 "--task-id", str(spec["task_id"]), "--workers", str(workers)]
         print("Command: " + shlex.join(args))
 
@@ -234,7 +206,6 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("plan", "generate", "check"))
     parser.add_argument("--root", required=True)
-    parser.add_argument("--source-root", required=True)
     parser.add_argument("--task-id", type=int)
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args(argv)
@@ -243,11 +214,11 @@ def main(argv=None):
     if args.stage == "generate":
         if args.task_id is None:
             parser.error("generate requires --task-id")
-        generate_bank(args.root, args.source_root, args.task_id, workers=args.workers)
+        generate_bank(args.root, args.task_id, workers=args.workers)
     elif args.stage == "check":
-        check_banks(args.root, args.source_root)
+        check_banks(args.root)
     else:
-        print_plan(args.root, args.source_root, args.task_id, workers=args.workers)
+        print_plan(args.root, args.task_id, workers=args.workers)
 
 
 if __name__ == "__main__":

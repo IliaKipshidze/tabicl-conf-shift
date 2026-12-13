@@ -1,4 +1,4 @@
-"""The X-noise experiment reuses zero-noise banks and adds only agreed profiles."""
+"""Generate every X-noise experiment bank freshly, including zero-noise controls."""
 
 import json
 from collections import Counter
@@ -17,18 +17,15 @@ TEST_PROFILES = TRAIN_PROFILES | EXTRA_PROFILES
 
 
 def test_bank_plan_has_exact_counts_and_keeps_stronger_profiles_test_only(tmp_path):
-    root, source = tmp_path / "new", tmp_path / "original"
-    specs = experiment.bank_specs(root, source)
+    root = tmp_path / "new"
+    specs = experiment.bank_specs(root)
     assert len(specs) == 318
     assert len({spec["dump"] for spec in specs}) == 318
     assert [spec["bank_id"] for spec in specs] == list(range(1, 319))
     assert Counter(spec["split"] for spec in specs) == {"train": 90, "validation": 18, "test": 210}
-    new = [spec for spec in specs if not spec["reused"]]
-    reused = [spec for spec in specs if spec["reused"]]
-    assert len(new) == 252 and len(reused) == 66
-    assert [spec["task_id"] for spec in new] == list(range(1, 253))
-    assert all(spec["task_id"] is None and spec["noise"] == 0 for spec in reused)
-    assert Counter(spec["noise"] for spec in new) == {0: 40, 0.5: 106, 2: 106}
+    assert [spec["task_id"] for spec in specs] == list(range(1, 319))
+    assert all("reused" not in spec for spec in specs)
+    assert Counter(spec["noise"] for spec in specs) == {0: 106, 0.5: 106, 2: 106}
     for noise in (0, 0.5, 2):
         for mode in ("confounding", "covariate"):
             setting = [spec for spec in specs if spec["noise"] == noise and spec["mode"] == mode]
@@ -36,12 +33,12 @@ def test_bank_plan_has_exact_counts_and_keeps_stronger_profiles_test_only(tmp_pa
             assert {spec["profile"] for spec in setting if spec["split"] == "train"} == TRAIN_PROFILES
             assert {spec["profile"] for spec in setting if spec["split"] == "validation"} == TRAIN_PROFILES
             assert {spec["profile"] for spec in setting if spec["split"] == "test"} == TEST_PROFILES
-    assert not root.exists() and not source.exists()
+    assert not root.exists()
 
 
 def test_seed_sizes_repetitions_and_output_paths_match_the_existing_protocol(tmp_path):
-    root, source = tmp_path / "new", tmp_path / "original"
-    specs = experiment.bank_specs(root, source)
+    root = tmp_path / "new"
+    specs = experiment.bank_specs(root)
     for spec in specs:
         split, repetition = spec["split"], spec["repetition"]
         assert spec["steps"] == (2500 if split == "train" else 100)
@@ -50,8 +47,7 @@ def test_seed_sizes_repetitions_and_output_paths_match_the_existing_protocol(tmp
         else:
             assert repetition in range(1, 6)
             assert spec["seed"] == (1000 if split == "train" else 2000) + repetition
-        directory = source if spec["reused"] else root
-        assert Path(spec["dump"]).is_relative_to(directory.resolve())
+        assert Path(spec["dump"]).is_relative_to(root.resolve())
         assert "b32_r150_f5" in Path(spec["dump"]).name
     groups = {(spec["noise"], spec["mode"], spec["split"], spec["profile"])
               for spec in specs}
@@ -62,15 +58,19 @@ def test_seed_sizes_repetitions_and_output_paths_match_the_existing_protocol(tmp
             {None} if split == "validation" else set(range(1, 6)))
 
 
-def test_zero_noise_original_banks_are_referenced_at_their_existing_paths(tmp_path):
+def test_zero_noise_banks_are_fresh_paths_and_keep_original_data_settings(tmp_path):
+    root = tmp_path / "new"
     source = tmp_path / "original"
-    reused = [spec for spec in experiment.bank_specs(tmp_path / "new", source) if spec["reused"]]
+    zero = [spec for spec in experiment.bank_specs(root) if spec["noise"] == 0]
     original = [pool.bank_spec(source, task) for task in range(1, 67)]
-    assert {spec["dump"] for spec in reused} == {spec["dump"] for spec in original}
-    by_path = {spec["dump"]: spec for spec in original}
-    for spec in reused:
-        previous = by_path[spec["dump"]]
-        assert spec["profile"] == previous["condition"]
+    assert len(zero) == 106
+    assert not {spec["dump"] for spec in zero}.intersection(spec["dump"] for spec in original)
+    previous_by_case = {(spec["mode"], spec["condition"], spec["split"], spec["repetition"]): spec
+                        for spec in original}
+    for spec in zero:
+        if spec["profile"] not in TRAIN_PROFILES:
+            continue
+        previous = previous_by_case[(spec["mode"], spec["profile"], spec["split"], spec["repetition"])]
         for key in ("mode", "split", "repetition", "seed", "steps"):
             assert spec[key] == previous[key]
 
@@ -105,14 +105,13 @@ def test_experiment_config_rejects_unplanned_noise_levels(noise):
         experiment.prior_config("uniform", "confounding", noise)
 
 
-@pytest.mark.parametrize("layout", ["same", "inside_source", "contains_source", "repository"])
-def test_new_outputs_cannot_overlap_old_banks_or_repository(tmp_path, layout):
-    source = tmp_path / "original"
-    root = {"same": source, "inside_source": source / "new", "contains_source": tmp_path,
-            "repository": Path(__file__).resolve().parents[1] / "new_banks"}[layout]
+@pytest.mark.parametrize("layout", ["root", "repository", "inside_repository"])
+def test_new_outputs_cannot_be_root_or_overlap_repository(layout):
+    repository = Path(__file__).resolve().parents[1]
+    root = {"root": Path(repository.anchor), "repository": repository,
+            "inside_repository": repository / "new_banks"}[layout]
     with pytest.raises(ValueError):
-        experiment.bank_specs(root, source)
-    assert not source.exists()
+        experiment.bank_specs(root)
 
 
 def _write_bank(spec, *, committed=None, fingerprint=None):
@@ -138,23 +137,16 @@ def _write_bank(spec, *, committed=None, fingerprint=None):
 
 
 @pytest.fixture
-def sources(tmp_path):
-    root, source = tmp_path / "new experiment", tmp_path / "original experiment"
-    specs = experiment.bank_specs(root, source)
-    source.mkdir()
-    (source / "experiment.json").write_text(json.dumps(pool._recipe()))
-    for spec in specs:
-        if spec["reused"]:
-            _write_bank(spec, fingerprint="a" * 64)
-    return root, source, specs
+def banks(tmp_path):
+    root = tmp_path / "new experiment"
+    return root, experiment.bank_specs(root)
 
 
-def test_generation_skips_complete_and_resumes_partial_without_touching_sources(
-    sources, monkeypatch,
+def test_zero_noise_generation_creates_fresh_bank_skips_complete_and_resumes_partial(
+    banks, monkeypatch,
 ):
-    root, source, specs = sources
-    spec = next(spec for spec in specs if spec["task_id"] == 41)
-    saved = {path: path.read_bytes() for path in source.rglob("*") if path.is_file()}
+    root, specs = banks
+    spec = next(spec for spec in specs if spec["task_id"] == 1)
     calls = []
 
     def generate(path, **options):
@@ -162,26 +154,27 @@ def test_generation_skips_complete_and_resumes_partial_without_touching_sources(
         assert options["workers"] == 2 and options["n_jobs"] == 1
         assert options["rows"] == 150 and options["features"] == 5
         assert options["steps"] == 2500 and options["batch_size"] == 32
-        assert options["prior_config"] == experiment.prior_config("uniform", "confounding", 0.5)
+        assert options["prior_config"] == experiment.prior_config("uniform", "confounding", 0)
         calls.append(options)
         _write_bank(spec)
 
     monkeypatch.setattr(experiment, "generate_dump", generate)
-    experiment.generate_bank(root, source, 41, workers=2)
-    experiment.generate_bank(root, source, 41, workers=2)
+    assert not Path(spec["dump"]).exists()
+    experiment.generate_bank(root, 1, workers=2)
+    experiment.generate_bank(root, 1, workers=2)
     assert len(calls) == 1 and not calls[0].get("resume", False)
     h5py = pytest.importorskip("h5py")
     with h5py.File(spec["dump"], "r+") as stream:
         stream.attrs["committed_steps"] = 2499
-    experiment.generate_bank(root, source, 41, workers=2)
+    experiment.generate_bank(root, 1, workers=2)
     assert len(calls) == 2 and calls[1]["resume"] is True
     assert (root / "experiment.json").is_file()
-    assert all(path.read_bytes() == contents for path, contents in saved.items())
 
 
-def test_generation_rejects_changed_noise_before_calling_generator(sources, monkeypatch):
-    root, source, specs = sources
-    spec = next(spec for spec in specs if spec["task_id"] == 41)
+def test_generation_rejects_changed_noise_before_calling_generator(banks, monkeypatch):
+    root, specs = banks
+    experiment._initialize(root)
+    spec = next(spec for spec in specs if spec["task_id"] == 107)
     _write_bank(spec)
     h5py = pytest.importorskip("h5py")
     with h5py.File(spec["dump"], "r+") as stream:
@@ -190,52 +183,57 @@ def test_generation_rejects_changed_noise_before_calling_generator(sources, monk
         stream.attrs["metadata_json"] = json.dumps(metadata)
     monkeypatch.setattr(experiment, "generate_dump", lambda *args, **kwargs: pytest.fail("must not generate"))
     with pytest.raises(ValueError):
-        experiment.generate_bank(root, source, 41, workers=2)
+        experiment.generate_bank(root, 107, workers=2)
 
 
-@pytest.mark.parametrize("task_id", [0, -1, 253, True, "1"])
+@pytest.mark.parametrize("task_id", [0, -1, 319, True, "1"])
 def test_invalid_task_ids_fail_without_creating_outputs(tmp_path, task_id):
     root = tmp_path / "invalid"
     with pytest.raises(ValueError):
-        experiment.generate_bank(root, tmp_path / "source", task_id, workers=2)
+        experiment.generate_bank(root, task_id, workers=2)
     assert not root.exists()
 
 
-def test_missing_reused_baseline_bank_fails_before_output_or_generation(tmp_path, monkeypatch):
-    root = tmp_path / "missing sources"
+def test_existing_original_experiment_is_not_adopted_or_overwritten(tmp_path, monkeypatch):
+    root = tmp_path / "old experiment"
+    root.mkdir()
+    old_manifest = json.dumps(pool._recipe())
+    path = root / "experiment.json"
+    path.write_text(old_manifest)
     monkeypatch.setattr(experiment, "generate_dump", lambda *args, **kwargs: pytest.fail("must not generate"))
-    with pytest.raises(FileNotFoundError):
-        experiment.generate_bank(root, tmp_path / "source", 1, workers=2)
-    assert not root.exists()
+    with pytest.raises((FileExistsError, ValueError)):
+        experiment.generate_bank(root, 1, workers=2)
+    assert path.read_text() == old_manifest
+    assert not list(root.rglob("*.h5"))
 
 
-def test_readiness_check_reports_missing_banks_without_generating(sources, monkeypatch):
-    root, source, _ = sources
-    experiment._initialize(root, source)
+def test_readiness_check_reports_missing_banks_without_generating(banks, monkeypatch):
+    root, _ = banks
+    experiment._initialize(root)
     before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
     monkeypatch.setattr(experiment, "generate_dump", lambda *args, **kwargs: pytest.fail("must not generate"))
-    with pytest.raises(ValueError, match="252 generation tasks"):
-        experiment.check_banks(root, source)
+    with pytest.raises(ValueError, match="318 generation tasks"):
+        experiment.check_banks(root)
     assert {path: path.read_bytes() for path in root.rglob("*") if path.is_file()} == before
 
 
-def test_readiness_requires_all_new_banks_and_their_committed_batches(sources):
-    root, source, specs = sources
-    experiment._initialize(root, source)
+def test_readiness_requires_all_fresh_banks_and_their_committed_batches(banks):
+    root, specs = banks
+    experiment._initialize(root)
     for spec in specs:
-        if not spec["reused"]:
-            _write_bank(spec)
+        _write_bank(spec)
     manifest_path = root / "experiment.json"
     before = manifest_path.read_bytes()
-    manifest = experiment.check_banks(root, source)
-    assert len(manifest["banks"]) == 318 and len(manifest["reused_sources"]) == 66
+    manifest = experiment.check_banks(root)
+    assert len(manifest["banks"]) == 318
+    assert "source_root" not in manifest and "reused_sources" not in manifest
     assert manifest_path.read_bytes() == before
     first = next(spec for spec in specs if spec["task_id"] == 1)
     h5py = pytest.importorskip("h5py")
     with h5py.File(first["dump"], "r+") as stream:
-        stream.attrs["committed_steps"] = 99
+        stream.attrs["committed_steps"] = first["steps"] - 1
     with pytest.raises(ValueError, match="1 generation tasks.*"):
-        experiment.check_banks(root, source)
+        experiment.check_banks(root)
 
 
 @pytest.mark.parametrize("mode", ["confounding", "covariate"])
