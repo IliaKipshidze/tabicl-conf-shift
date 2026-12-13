@@ -28,6 +28,7 @@ GRAPH_U_POOL_DEFAULTS = {
     "graph_u_pool_peak_percentile": 75.0,
     "graph_u_pool_std_fraction": 0.1,
 }
+GRAPH_U_POOL_MIXED_STD_FRACTIONS = (0.2, 0.5, 1.0)
 
 
 def serialize_prior_config(config: "PriorConfig") -> dict:
@@ -35,6 +36,11 @@ def serialize_prior_config(config: "PriorConfig") -> dict:
     values = asdict(config)
     if values["graph_u_x_noise_std_fraction"] == 0:
         del values["graph_u_x_noise_std_fraction"]
+    widths = values["graph_u_pool_mixed_std_fractions"]
+    if widths == GRAPH_U_POOL_MIXED_STD_FRACTIONS:
+        del values["graph_u_pool_mixed_std_fractions"]
+    else:
+        values["graph_u_pool_mixed_std_fractions"] = list(widths)
     return values
 
 
@@ -77,6 +83,7 @@ class PriorConfig:
     graph_u_pool_sampling: Literal["uniform", "gaussian", "mixed"] = "gaussian"
     graph_u_pool_peak_percentile: float = 75.0
     graph_u_pool_std_fraction: float = 0.1
+    graph_u_pool_mixed_std_fractions: tuple[float, float, float] = GRAPH_U_POOL_MIXED_STD_FRACTIONS
     graph_u_x_noise_std_fraction: float = 0.0
     graph_u_query_location: float = 0.0
     graph_u_query_scale: float = 1.0
@@ -94,6 +101,20 @@ class PriorConfig:
     graph_u_max_attempts: int = 1000
 
     def __post_init__(self) -> None:
+        widths = self.graph_u_pool_mixed_std_fractions
+        if (
+            not isinstance(widths, (tuple, list))
+            or len(widths) != 3
+            or any(isinstance(width, bool) or not isinstance(width, Real) for width in widths)
+        ):
+            raise ValueError("graph_u_pool_mixed_std_fractions must contain three finite positive numbers")
+        try:
+            widths = tuple(float(width) for width in widths)
+        except (OverflowError, ValueError) as exc:
+            raise ValueError("graph_u_pool_mixed_std_fractions must contain three finite positive numbers") from exc
+        if any(not math.isfinite(width) or width <= 0 for width in widths):
+            raise ValueError("graph_u_pool_mixed_std_fractions must contain three finite positive numbers")
+        self.graph_u_pool_mixed_std_fractions = widths
         value = self.graph_u_x_noise_std_fraction
         if isinstance(value, bool) or not isinstance(value, Real):
             raise ValueError("graph_u_x_noise_std_fraction must be a finite nonnegative real number")  # noqa: TRY004
@@ -219,6 +240,9 @@ class PriorConfig:
                            graph_u_force_gaussian=getattr(args, "graph_u_force_gaussian", False),
                            graph_u_max_attempts=getattr(args, "graph_u_max_attempts", 1000),
                            graph_u_x_noise_std_fraction=getattr(args, "graph_u_x_noise_std_fraction", 0.0),
+                           graph_u_pool_mixed_std_fractions=getattr(
+                               args, "graph_u_pool_mixed_std_fractions", GRAPH_U_POOL_MIXED_STD_FRACTIONS
+                           ),
                            **{
                                name: getattr(args, name, default)
                                for name, default in {
@@ -228,6 +252,11 @@ class PriorConfig:
 
     @staticmethod
     def add_args_to_parser(parser: argparse.ArgumentParser):
+        parser.add_argument(
+            "--graph_u_pool_mixed_std_fractions", nargs=3, type=float,
+            default=GRAPH_U_POOL_MIXED_STD_FRACTIONS,
+            help="Three Gaussian widths for Mixed tasks; uniform and each width have 25%% probability.",
+        )
         parser.add_argument(
             "--graph_noise",
             default=False,

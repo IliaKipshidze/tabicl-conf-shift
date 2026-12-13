@@ -5,9 +5,7 @@ from numbers import Integral
 
 import torch
 
-from ._config import PriorConfig
-
-GRAPH_U_POOL_MIXED_STD_FRACTIONS = (0.2, 0.5, 1.0)
+from ._config import GRAPH_U_POOL_MIXED_STD_FRACTIONS, PriorConfig
 
 
 class NonFiniteGraphUPoolError(ValueError):
@@ -66,11 +64,12 @@ def resample_graph_u_pool(
     task_config = config
     mixture_metadata = {}
     if config.graph_u_pool_sampling == "mixed":
+        widths = config.graph_u_pool_mixed_std_fractions
         component = int(torch.randint(
-            len(GRAPH_U_POOL_MIXED_STD_FRACTIONS) + 1, (), device=support_u.device
+            len(widths) + 1, (), device=support_u.device
         ).item())
         sampling = "uniform" if component == 0 else "gaussian"
-        width = None if component == 0 else GRAPH_U_POOL_MIXED_STD_FRACTIONS[component - 1]
+        width = None if component == 0 else widths[component - 1]
         task_config = replace(config, graph_u_pool_sampling=sampling,
                               graph_u_pool_std_fraction=config.graph_u_pool_std_fraction if width is None else width)
         mixture_metadata = {
@@ -104,4 +103,6 @@ def resample_graph_u_pool(
         "graph_u_pool_max_probability": float(probabilities.max()),
         **mixture_metadata,
     }
+    if config.graph_u_pool_mixed_std_fractions != GRAPH_U_POOL_MIXED_STD_FRACTIONS:
+        metadata["graph_u_pool_mixed_std_fractions"] = list(config.graph_u_pool_mixed_std_fractions)
     return torch.cat((support_u, query_u), dim=0), metadata

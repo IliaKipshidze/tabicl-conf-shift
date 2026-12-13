@@ -556,6 +556,9 @@ class SavePriorDataset:
         }
         if getattr(self.args, "graph_u_x_noise_std_fraction", 0.0) > 0:
             metadata["graph_u_x_noise_std_fraction"] = self.args.graph_u_x_noise_std_fraction
+        mixed_widths = tuple(getattr(self.args, "graph_u_pool_mixed_std_fractions", (0.2, 0.5, 1.0)))
+        if mixed_widths != (0.2, 0.5, 1.0):
+            metadata["graph_u_pool_mixed_std_fractions"] = list(mixed_widths)
         if getattr(self.args, "graph_u_intervention_mode", "affine") == "support_pool":
             metadata.update({
                 key: getattr(self.args, key, default)

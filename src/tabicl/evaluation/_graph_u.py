@@ -31,6 +31,7 @@ from tabicl._model.tabicl import TabICL
 from tabicl.prior._dataset import GraphPrior
 from tabicl.prior.graph_lib._config import (
     GRAPH_U_POOL_DEFAULTS,
+    GRAPH_U_POOL_MIXED_STD_FRACTIONS,
     GRAPH_U_SAMPLING_DEFAULTS,
     PriorConfig,
 )
@@ -377,6 +378,9 @@ def resolve_conditions(
                     {
                         **{key: prior_config.get(key, default)
                            for key, default in GRAPH_U_POOL_DEFAULTS.items()},
+                        **({"graph_u_pool_mixed_std_fractions": prior_config["graph_u_pool_mixed_std_fractions"]}
+                           if tuple(prior_config.get("graph_u_pool_mixed_std_fractions", GRAPH_U_POOL_MIXED_STD_FRACTIONS))
+                           != GRAPH_U_POOL_MIXED_STD_FRACTIONS else {}),
                         "graph_u_pool_sampling": "uniform",
                     }
                     if base_pool else None
@@ -406,6 +410,8 @@ def resolve_conditions(
                 ),
                 pool_config=(
                     {key: matched_config[key] for key in GRAPH_U_POOL_DEFAULTS}
+                    | ({"graph_u_pool_mixed_std_fractions": matched_config["graph_u_pool_mixed_std_fractions"]}
+                       if "graph_u_pool_mixed_std_fractions" in matched_config else {})
                     if matched_config.get("graph_u_intervention_mode") == "support_pool"
                     else None
                 ),
@@ -443,6 +449,7 @@ def prior_reconstruction_details(
     stored.setdefault("graph_u_structure_mode", "reject")
     stored.setdefault("graph_u_mode", "confounding")
     stored.setdefault("graph_u_x_noise_std_fraction", 0.0)
+    stored.setdefault("graph_u_pool_mixed_std_fractions", GRAPH_U_POOL_MIXED_STD_FRACTIONS)
     if stored.get("graph_u_intervention_mode") == "affine" or not any(
         key in stored for key in GRAPH_U_POOL_DEFAULTS
     ):

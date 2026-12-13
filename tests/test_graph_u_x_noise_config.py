@@ -57,9 +57,10 @@ def test_shared_cli_round_trips_noise_and_accepts_legacy_argument_namespace():
 
 def test_serialization_preserves_default_schema_and_records_enabled_noise():
     config = PriorConfig(graph_u_enabled=True)
-    original = asdict(config)
-    original.pop(FIELD)
-    assert serialize_prior_config(config) == original
+    stored = serialize_prior_config(config)
+    assert PriorConfig(**stored) == config
+    assert FIELD not in stored
+    assert "graph_u_pool_mixed_std_fractions" not in stored
     assert serialize_prior_config(PriorConfig(graph_u_enabled=True, **{FIELD: 0.5}))[FIELD] == 0.5
     assert asdict(config)[FIELD] == 0.0
 

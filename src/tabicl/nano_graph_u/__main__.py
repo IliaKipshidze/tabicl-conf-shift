@@ -59,6 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Gaussian width as a positive fraction of the number of support rows.",
     )
     generate.add_argument(
+        "--pool-mixed-std-fractions", nargs=3, type=float, default=(0.2, 0.5, 1.0),
+        help="Three Gaussian widths for Mixed tasks; uniform and each width have 25%% probability.",
+    )
+    generate.add_argument(
         "--query-location", type=float, default=2.0,
         help="Affine-only query source location; sampled mode uses --query-location-mean.",
     )
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> None:
             graph_u_pool_sampling=args.pool_sampling,
             graph_u_pool_peak_percentile=args.pool_peak_percentile,
             graph_u_pool_std_fraction=args.pool_std_fraction,
+            graph_u_pool_mixed_std_fractions=args.pool_mixed_std_fractions,
             graph_u_query_location=args.query_location,
             graph_u_query_scale=args.query_scale,
             graph_u_shift_mode=args.shift_mode,

@@ -14,6 +14,7 @@ import torch
 
 from tabicl.prior.graph_lib._config import (
     GRAPH_U_POOL_DEFAULTS,
+    GRAPH_U_POOL_MIXED_STD_FRACTIONS,
     GRAPH_U_SAMPLING_DEFAULTS,
 )
 
@@ -161,6 +162,9 @@ def _validate_metadata(
             )
             # Historical banks predate optional X noise and unambiguously used zero.
             actual.setdefault("graph_u_x_noise_std_fraction", 0.0)
+            actual["graph_u_pool_mixed_std_fractions"] = tuple(
+                actual.get("graph_u_pool_mixed_std_fractions", GRAPH_U_POOL_MIXED_STD_FRACTIONS)
+            )
             if actual.get("graph_u_intervention_mode") == "affine" or not any(
                 field in actual for field in GRAPH_U_POOL_DEFAULTS
             ):

@@ -3,6 +3,7 @@ from typing import Dict, List, Literal
 import numpy as np
 
 from tabicl.prior.graph_lib._base import PriorComponent, Dataset, DatasetProperties, FeatureSpec
+from tabicl.prior.graph_lib._config import GRAPH_U_POOL_MIXED_STD_FRACTIONS
 from tabicl.prior.graph_lib._graph import RandomDAG
 from tabicl.prior.graph_lib._graph_function import RandomGraphFunction
 
@@ -315,6 +316,7 @@ class RandomDataset(PriorComponent):
             name: value for name, value in vars(self.config).items()
             if name.startswith("graph_u_")
             and (name != "graph_u_x_noise_std_fraction" or value != 0)
+            and (name != "graph_u_pool_mixed_std_fractions" or value != GRAPH_U_POOL_MIXED_STD_FRACTIONS)
         }
         graph_u_shift = {}
         if graph_u_enabled and self.config.graph_u_intervention_mode == "support_pool":
